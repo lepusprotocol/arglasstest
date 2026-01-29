@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TERMINAL HUD SYSTEM - STANDALONE</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap');
+
+        body {
+            background-color: #000;
+            color: #00ff00;
+            font-family: 'Share+Tech+Mono', monospace;
+            overflow: hidden;
+            height: 100vh;
+            margin: 0;
+            text-shadow: 0 0 5px #00ff00;
+        }
+
+        /* 走査線エフェクト */
+        .scanline {
+            width: 100%; height: 100px; z-index: 10;
+            background: linear-gradient(0deg, rgba(0, 255, 0, 0) 0%, rgba(0, 255, 0, 0.05) 50%, rgba(0, 255, 0, 0) 100%);
+            position: absolute; bottom: 100%; animation: scanline 8s linear infinite;
+            pointer-events: none;
+        }
+        @keyframes scanline { 0% { bottom: 100%; } 100% { bottom: -100px; } }
+
+        .crt-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.1) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.02), rgba(0, 255, 0, 0.01), rgba(0, 0, 255, 0.02));
+            background-size: 100% 3px, 3px 100%; pointer-events: none; z-index: 20;
+        }
+
+        .crosshair {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            width: 300px; height: 300px; pointer-events: none;
+        }
+        .crosshair-line-h { position: absolute; top: 50%; left: 0; width: 100%; height: 1px; background: rgba(0, 255, 0, 0.3); }
+        .crosshair-line-v { position: absolute; top: 0; left: 50%; width: 1px; height: 100%; background: rgba(0, 255, 0, 0.3); }
+        .crosshair-circle { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); border: 1px solid rgba(0, 255, 0, 0.2); border-radius: 50%; }
+
+        .hud-panel {
+            border: 1px solid #00ff00; padding: 10px;
+            background: rgba(0, 30, 0, 0.2); backdrop-filter: blur(4px);
+        }
+
+        .loading-pulse { animation: pulse 1.5s infinite; }
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.3; } 100% { opacity: 1; } }
+        
+        button:active { background-color: #00ff00; color: #000; }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+    <div class="crt-overlay"></div>
+    <div class="scanline"></div>
+
+    <div class="relative h-full w-full p-6 flex flex-col justify-between z-30">
+        <!-- Top Section -->
+        <div class="flex justify-between items-start">
+            <div id="train-panel" class="hud-panel w-96">
+                <div class="text-[10px] border-b border-green-500 mb-2 pb-1 opacity-70 italic font-bold">TRANSPORT_DATA // LOCAL_CACHE</div>
+                <div class="mb-3">
+                    <div class="text-[9px] opacity-60 uppercase">Shin-Kisogawa (Toyohashi Dir.)</div>
+                    <div id="train-kisogawa" class="text-sm">INITIALIZING...</div>
+                </div>
+                <div>
+                    <div class="text-[9px] opacity-60 uppercase">Meitetsu Nagoya (Gifu Dir.)</div>
+                    <div id="train-nagoya" class="text-sm">INITIALIZING...</div>
+                </div>
+            </div>
+
+            <div id="weather-panel" class="hud-panel w-64 text-right">
+                <div class="text-[10px] border-b border-green-500 mb-2 pb-1 opacity-70 italic font-bold">ENVIRONMENT_MONITOR</div>
+                <div class="mb-3">
+                    <div class="text-[9px] opacity-60 uppercase">Nagoya Nakagawa-ku</div>
+                    <div id="weather-nakagawa" class="text-sm">-- / --</div>
+                </div>
+                <div>
+                    <div class="text-[9px] opacity-60 uppercase">Ichinomiya Kisogawa</div>
+                    <div id="weather-kisogawa" class="text-sm">-- / --</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Center Section -->
+        <div class="flex flex-col items-center justify-center absolute inset-0 pointer-events-none">
+            <div id="current-time" class="text-7xl mb-4 pointer-events-auto tracking-widest">00:00:00</div>
+            
+            <div class="crosshair">
+                <div class="crosshair-line-h"></div>
+                <div class="crosshair-line-v"></div>
+                <div class="crosshair-circle w-24 h-24"></div>
+                <div class="crosshair-circle w-48 h-48"></div>
+                <div class="crosshair-circle w-72 h-72"></div>
+                <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-[8px] opacity-40 mt-14 tracking-[0.3em]">STANDALONE_HUD_ACTIVE</div>
+            </div>
+
+            <div id="current-date" class="text-2xl mt-4 pointer-events-auto tracking-[0.2em]">0000/00/00</div>
+        </div>
+
+        <!-- Bottom Section -->
+        <div class="flex flex-col items-center">
+            <div id="status-display" class="text-[9px] mb-2 h-4 opacity-50 tracking-tighter uppercase">Ready for manual refresh</div>
+            <button onclick="refreshWeather()" id="update-btn" class="hud-panel px-10 py-2 hover:bg-green-900 transition-all pointer-events-auto text-xs font-bold tracking-widest">
+                EXECUTE SYSTEM REFRESH
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // --- 名鉄時刻表データ (ローカル保持) ---
+        // ※平日・土休日に関わらず共通パターンとして実装
+        const TRAIN_DATA = {
+            kisogawa: [
+                { t: "06:14", s: "急行" }, { t: "06:33", s: "急行" }, { t: "06:53", s: "特急" },
+                { t: "07:11", s: "急行" }, { t: "07:25", s: "特急" }, { t: "07:38", s: "急行" },
+                { t: "08:02", s: "特急" }, { t: "08:21", s: "急行" }, { t: "08:44", s: "特急" },
+                { t: "09:12", s: "急行" }, { t: "09:35", s: "特急" }, { t: "10:12", s: "急行" },
+                { t: "10:35", s: "特急" }, { t: "11:12", s: "急行" }, { t: "11:35", s: "特急" },
+                { t: "12:12", s: "急行" }, { t: "12:35", s: "特急" }, { t: "13:12", s: "急行" },
+                { t: "13:35", s: "特急" }, { t: "14:12", s: "急行" }, { t: "14:35", s: "特急" },
+                { t: "15:12", s: "急行" }, { t: "15:35", s: "特急" }, { t: "16:12", s: "急行" },
+                { t: "16:35", s: "特急" }, { t: "17:12", s: "急行" }, { t: "17:35", s: "特急" },
+                { t: "18:05", s: "特急" }, { t: "18:25", s: "急行" }, { t: "18:45", s: "特急" },
+                { t: "19:05", s: "急行" }, { t: "19:35", s: "特急" }, { t: "20:05", s: "急行" },
+                { t: "20:35", s: "特急" }, { t: "21:12", s: "急行" }, { t: "21:45", s: "特急" },
+                { t: "22:12", s: "急行" }, { t: "23:05", s: "急行" }
+            ],
+            nagoya: [
+                { t: "06:10", s: "特急" }, { t: "06:45", s: "快速特急" },
+                { t: "07:05", s: "特急" }, { t: "07:22", s: "快速特急" }, { t: "07:45", s: "特急" },
+                { t: "08:05", s: "快速特急" }, { t: "08:25", s: "特急" }, { t: "08:45", s: "快速特急" },
+                { t: "09:05", s: "特急" }, { t: "09:25", s: "快速特急" }, { t: "09:45", s: "特急" },
+                { t: "10:05", s: "快速特急" }, { t: "10:25", s: "特急" }, { t: "10:45", s: "快速特急" },
+                { t: "11:05", s: "特急" }, { t: "11:25", s: "快速特急" }, { t: "11:45", s: "特急" },
+                { t: "12:05", s: "快速特急" }, { t: "12:25", s: "特急" }, { t: "12:45", s: "快速特急" },
+                { t: "13:05", s: "特急" }, { t: "13:25", s: "快速特急" }, { t: "13:45", s: "特急" },
+                { t: "14:05", s: "快速特急" }, { t: "14:25", s: "特急" }, { t: "14:45", s: "快速特急" },
+                { t: "15:05", s: "特急" }, { t: "15:25", s: "快速特急" }, { t: "15:45", s: "特急" },
+                { t: "16:05", s: "快速特急" }, { t: "16:25", s: "特急" }, { t: "16:45", s: "快速特急" },
+                { t: "17:05", s: "特急" }, { t: "17:25", s: "快速特急" }, { t: "17:45", s: "特急" },
+                { t: "18:05", s: "快速特急" }, { t: "18:25", s: "特急" }, { t: "18:45", s: "快速特急" },
+                { t: "19:05", s: "特急" }, { t: "19:25", s: "快速特急" }, { t: "19:45", s: "特急" },
+                { t: "20:05", s: "快速特急" }, { t: "20:25", s: "特急" }, { t: "21:05", s: "快速特急" },
+                { t: "21:35", s: "特急" }, { t: "22:05", s: "快速特急" }, { t: "22:35", s: "特急" },
+                { t: "23:05", s: "快速特急" }, { t: "23:35", s: "特急" }
+            ]
+        };
+
+        function updateClock() {
+            const now = new Date();
+            const timeStr = now.toLocaleTimeString('ja-JP', { hour12: false });
+            const dateStr = now.getFullYear() + '/' + (now.getMonth() + 1).toString().padStart(2, '0') + '/' + now.getDate().toString().padStart(2, '0');
+            
+            document.getElementById('current-time').textContent = timeStr;
+            document.getElementById('current-date').textContent = dateStr;
+
+            updateTrainDisplay(now);
+        }
+
+        function updateTrainDisplay(now) {
+            const currentMinutes = now.getHours() * 60 + now.getMinutes();
+            const findNext = (list) => {
+                const future = list.filter(item => {
+                    const [h, m] = item.t.split(':').map(Number);
+                    return (h * 60 + m) >= currentMinutes;
+                });
+                if (future.length === 0) return "OUT OF SERVICE";
+                if (future.length === 1) return `[NEXT] ${future[0].t} ${future[0].s}`;
+                return `[NEXT] ${future[0].t} ${future[0].s} / [2nd] ${future[1].t} ${future[1].s}`;
+            };
+
+            document.getElementById('train-kisogawa').textContent = findNext(TRAIN_DATA.kisogawa);
+            document.getElementById('train-nagoya').textContent = findNext(TRAIN_DATA.nagoya);
+        }
+
+        async function refreshWeather() {
+            const btn = document.getElementById('update-btn');
+            const status = document.getElementById('status-display');
+            const weatherEls = {
+                nakagawa: document.getElementById('weather-nakagawa'),
+                kisogawa: document.getElementById('weather-kisogawa')
+            };
+
+            btn.disabled = true;
+            status.textContent = "REQUESTING METEOROLOGICAL DATA...";
+            Object.values(weatherEls).forEach(el => el.classList.add('loading-pulse'));
+
+            const locations = {
+                nakagawa: { lat: 35.1386, lon: 136.8770 },
+                kisogawa: { lat: 35.3438, lon: 136.7836 }
+            };
+
+            try {
+                for (const key in locations) {
+                    const loc = locations[key];
+                    const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&current_weather=true&timezone=Asia%2FTokyo`;
+                    
+                    const response = await fetch(url);
+                    const data = await response.json();
+                    
+                    if (data && data.current_weather) {
+                        const temp = data.current_weather.temperature;
+                        const code = data.current_weather.weathercode;
+                        weatherEls[key].textContent = `${getWeatherString(code)} / ${temp}℃`;
+                    } else {
+                        weatherEls[key].textContent = "ERROR";
+                    }
+                }
+                status.textContent = "SYNC_COMPLETE. ALL SYSTEMS OPERATIONAL.";
+            } catch (err) {
+                status.textContent = "NET_SYNC_FAILED: " + err.message;
+                Object.values(weatherEls).forEach(el => el.textContent = "OFFLINE");
+            } finally {
+                btn.disabled = false;
+                Object.values(weatherEls).forEach(el => el.classList.remove('loading-pulse'));
+            }
+        }
+
+        function getWeatherString(code) {
+            const mapping = {
+                0: "晴天", 1: "晴れ", 2: "時々曇り", 3: "曇り",
+                45: "霧", 48: "霧", 51: "霧雨", 53: "霧雨", 55: "霧雨",
+                61: "小雨", 63: "雨", 65: "大雨", 71: "小雪", 73: "雪", 75: "大雪",
+                80: "にわか雨", 81: "にわか雨", 82: "激しい雨", 95: "雷雨"
+            };
+            return mapping[code] || `CODE:${code}`;
+        }
+
+        // Initialize
+        setInterval(updateClock, 1000);
+        updateClock();
+        
+        // 初回ロード
+        window.onload = refreshWeather;
+    </script>
+</body>
+</html>
